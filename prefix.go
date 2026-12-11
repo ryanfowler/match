@@ -45,6 +45,14 @@ func (n *prefixTrie[T]) matchPrefixInto(path string, params *Params) (PrefixMatc
 }
 
 func (n *prefixTrie[T]) matchPrefixAppend(path string, params *Params) (T, string, bool) {
+	if !n.hasDynamic {
+		match, ok := n.matchStaticPrefixRoute(path)
+		if !ok {
+			var zero T
+			return zero, "", false
+		}
+		return match.entry.value, remainingPrefixPath(path, match.restIndex), true
+	}
 	match, ok := n.matchPrefixRoute(path)
 	if !ok {
 		var zero T

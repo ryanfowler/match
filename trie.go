@@ -64,68 +64,88 @@ func (n *prefixTrie[T]) insertTree(entry *routeEntry[T]) {
 }
 
 func (n *segmentNode[T]) matchPath(path string, index int) (*routeEntry[T], bool) {
-	if index < 0 {
-		if n.value != nil {
-			return n.value, true
-		}
-		return nil, false
-	}
-
-	segment, next := nextPathSegment(path, index)
-	if child := n.staticChild(segment); child != nil {
-		if entry, ok := child.matchPath(path, next); ok {
-			return entry, true
-		}
-	}
-
-	if len(n.affixedParams) == 0 {
-		if n.plainParam != nil && segment != "" {
-			if entry, ok := n.plainParam.child.matchPath(path, next); ok {
-				return entry, true
+	for {
+		if index < 0 {
+			if n.value != nil {
+				return n.value, true
 			}
+			return nil, false
 		}
-	} else {
-		for i := range n.affixedParams {
-			pattern := n.affixedParams[i].pattern
-			if _, ok := matchAffixedParamPattern(pattern, segment); !ok {
+
+		segment, next := nextPathSegment(path, index)
+		if child := n.staticChild(segment); child != nil {
+			if n.plainParam == nil && len(n.affixedParams) == 0 && len(n.catchAll) == 0 {
+				n, index = child, next
 				continue
 			}
-			if entry, ok := n.affixedParams[i].child.matchPath(path, next); ok {
-				bestEntry := entry
-				for j := i + 1; j < len(n.affixedParams); j++ {
-					pattern := n.affixedParams[j].pattern
-					if _, ok := matchAffixedParamPattern(pattern, segment); !ok {
-						continue
-					}
-					entry, ok := n.affixedParams[j].child.matchPath(path, next)
-					if ok && moreSpecificRoute(entry, bestEntry) {
-						bestEntry = entry
-					}
-				}
-				if n.plainParam != nil && segment != "" {
-					entry, ok := n.plainParam.child.matchPath(path, next)
-					if ok && moreSpecificRoute(entry, bestEntry) {
-						bestEntry = entry
-					}
-				}
-				return bestEntry, true
-			}
-		}
-
-		if n.plainParam != nil && segment != "" {
-			if entry, ok := n.plainParam.child.matchPath(path, next); ok {
+			if entry, ok := child.matchPath(path, next); ok {
 				return entry, true
 			}
 		}
-	}
 
-	for i := range n.catchAll {
-		if _, ok := matchCatchAllPattern(n.catchAll[i].pattern, path[index:]); ok {
-			return n.catchAll[i].route, true
+		if len(n.affixedParams) == 0 {
+			if n.plainParam != nil && segment != "" {
+				if len(n.catchAll) == 0 {
+					n, index = n.plainParam.child, next
+					continue
+				}
+				if entry, ok := n.plainParam.child.matchPath(path, next); ok {
+					return entry, true
+				}
+			}
+		} else if len(n.affixedParams) == 1 && n.plainParam == nil && len(n.catchAll) == 0 {
+			if matchAffixedParamPattern(n.affixedParams[0].pattern, segment) {
+				n, index = n.affixedParams[0].child, next
+				continue
+			}
+			return nil, false
+		} else {
+			for i := range n.affixedParams {
+				pattern := n.affixedParams[i].pattern
+				if !matchAffixedParamPattern(pattern, segment) {
+					continue
+				}
+				if entry, ok := n.affixedParams[i].child.matchPath(path, next); ok {
+					bestEntry := entry
+					for j := i + 1; j < len(n.affixedParams); j++ {
+						pattern := n.affixedParams[j].pattern
+						if !matchAffixedParamPattern(pattern, segment) {
+							continue
+						}
+						entry, ok := n.affixedParams[j].child.matchPath(path, next)
+						if ok && moreSpecificRoute(entry, bestEntry) {
+							bestEntry = entry
+						}
+					}
+					if n.plainParam != nil && segment != "" {
+						entry, ok := n.plainParam.child.matchPath(path, next)
+						if ok && moreSpecificRoute(entry, bestEntry) {
+							bestEntry = entry
+						}
+					}
+					return bestEntry, true
+				}
+			}
+
+			if n.plainParam != nil && segment != "" {
+				if len(n.catchAll) == 0 {
+					n, index = n.plainParam.child, next
+					continue
+				}
+				if entry, ok := n.plainParam.child.matchPath(path, next); ok {
+					return entry, true
+				}
+			}
 		}
-	}
 
-	return nil, false
+		for i := range n.catchAll {
+			if matchCatchAllPattern(n.catchAll[i].pattern, path[index:]) {
+				return n.catchAll[i].route, true
+			}
+		}
+
+		return nil, false
+	}
 }
 
 func (n *segmentNode[T]) staticChild(segment string) *segmentNode[T] {
@@ -227,8 +247,19 @@ func skipPathSegment(path string, index int) int {
 	if index >= len(path) {
 		return -1
 	}
-	if slash := strings.IndexByte(path[index:], '/'); slash >= 0 {
-		return index + slash + 1
+	end := index + 16
+	if end > len(path) {
+		end = len(path)
+	}
+	for i := index; i < end; i++ {
+		if path[i] == '/' {
+			return i + 1
+		}
+	}
+	if end < len(path) {
+		if slash := strings.IndexByte(path[end:], '/'); slash >= 0 {
+			return end + slash + 1
+		}
 	}
 	return -1
 }
@@ -249,31 +280,16 @@ func paramEdgeLess[T any](a, b paramEdge[T]) bool {
 	return len(a.pattern.prefix) > len(b.pattern.prefix)
 }
 
-func matchAffixedParamPattern(pattern segmentPattern, segment string) (string, bool) {
-	if !strings.HasPrefix(segment, pattern.prefix) || !strings.HasSuffix(segment, pattern.suffix) {
-		return "", false
+func matchAffixedParamPattern(pattern segmentPattern, segment string) bool {
+	if len(segment) <= len(pattern.prefix)+len(pattern.suffix) {
+		return false
 	}
-
-	valueStart := len(pattern.prefix)
-	valueEnd := len(segment) - len(pattern.suffix)
-	if valueEnd <= valueStart {
-		return "", false
-	}
-	return segment[valueStart:valueEnd], true
+	return strings.HasPrefix(segment, pattern.prefix) && strings.HasSuffix(segment, pattern.suffix)
 }
 
-func matchCatchAllPattern(pattern segmentPattern, rest string) (string, bool) {
+func matchCatchAllPattern(pattern segmentPattern, rest string) bool {
 	if pattern.prefix == "" {
-		return rest, rest != ""
+		return rest != ""
 	}
-
-	if !strings.HasPrefix(rest, pattern.prefix) {
-		return "", false
-	}
-
-	value := rest[len(pattern.prefix):]
-	if value == "" {
-		return "", false
-	}
-	return value, true
+	return len(rest) > len(pattern.prefix) && strings.HasPrefix(rest, pattern.prefix)
 }

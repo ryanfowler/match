@@ -51,7 +51,7 @@ func (n *segmentNode[T]) matchPrefixPath(path string, index int, ignoreValue boo
 			} else {
 				for i := range n.affixedParams {
 					pattern := n.affixedParams[i].pattern
-					if _, ok := matchAffixedParamPattern(pattern, segment); !ok {
+					if !matchAffixedParamPattern(pattern, segment) {
 						continue
 					}
 					if candidate, ok := n.affixedParams[i].child.matchPrefixPath(path, next, false); ok {
@@ -67,7 +67,7 @@ func (n *segmentNode[T]) matchPrefixPath(path string, index int, ignoreValue boo
 			}
 
 			for i := range n.catchAll {
-				if _, ok := matchCatchAllPattern(n.catchAll[i].pattern, path[index:]); ok {
+				if matchCatchAllPattern(n.catchAll[i].pattern, path[index:]) {
 					candidate := prefixMatch[T]{
 						entry:     n.catchAll[i].route,
 						restIndex: -1,
@@ -88,7 +88,9 @@ func collectParams[T any](entry *routeEntry[T], path string, params *Params) {
 		return
 	}
 
-	if total := params.Len() + len(captures); total > inlineParamCapacity {
+	base := params.len
+	total := base + len(captures)
+	if total > inlineParamCapacity {
 		params.Grow(total)
 	}
 
@@ -97,23 +99,43 @@ func collectParams[T any](entry *routeEntry[T], path string, params *Params) {
 		index := entry.firstCaptureOffset
 		captureSegment := int(capture.index)
 		pattern := entry.patterns[captureSegment]
+		var val string
 		if pattern.catchAll {
-			params.Append(capture.name, path[index+len(pattern.prefix):])
-			return
+			val = path[index+len(pattern.prefix):]
+		} else {
+			pathSegment, _ := nextPathSegment(path, index)
+			val = pathSegment[len(pattern.prefix) : len(pathSegment)-len(pattern.suffix)]
 		}
-
-		pathSegment, _ := nextPathSegment(path, index)
-		params.Append(capture.name, pathSegment[len(pattern.prefix):len(pathSegment)-len(pattern.suffix)])
+		if params.heap == nil {
+			params.inline[base] = Param{Key: capture.name, Val: val}
+			params.len = total
+		} else {
+			params.heap = params.heap[:total]
+			params.heap[base] = Param{Key: capture.name, Val: val}
+			params.len = total
+		}
 		return
 	}
 
-	index := 0
-	segmentIndex := 0
+	var dst []Param
+	if params.heap == nil {
+		dst = params.inline[base:total]
+	} else {
+		dst = params.heap[base:total]
+	}
+
+	written := 0
+	index := entry.firstCaptureOffset
+	segmentIndex := int(captures[0].index)
 	for _, capture := range captures {
 		captureSegment := int(capture.index)
 		for segmentIndex < captureSegment {
 			index = skipPathSegment(path, index)
 			if index < 0 {
+				params.len = base + written
+				if params.heap != nil {
+					params.heap = params.heap[:params.len]
+				}
 				return
 			}
 			segmentIndex++
@@ -121,17 +143,31 @@ func collectParams[T any](entry *routeEntry[T], path string, params *Params) {
 
 		pattern := entry.patterns[captureSegment]
 		if pattern.catchAll {
-			params.Append(capture.name, path[index+len(pattern.prefix):])
+			dst[written] = Param{Key: capture.name, Val: path[index+len(pattern.prefix):]}
+			written++
+			params.len = base + written
+			if params.heap != nil {
+				params.heap = params.heap[:params.len]
+			}
 			return
 		}
 
 		pathSegment, next := nextPathSegment(path, index)
-		params.Append(capture.name, pathSegment[len(pattern.prefix):len(pathSegment)-len(pattern.suffix)])
+		dst[written] = Param{Key: capture.name, Val: pathSegment[len(pattern.prefix) : len(pathSegment)-len(pattern.suffix)]}
+		written++
 		index = next
 		if index < 0 {
+			params.len = base + written
+			if params.heap != nil {
+				params.heap = params.heap[:params.len]
+			}
 			return
 		}
 		segmentIndex = captureSegment + 1
+	}
+	params.len = base + written
+	if params.heap != nil {
+		params.heap = params.heap[:params.len]
 	}
 }
 
