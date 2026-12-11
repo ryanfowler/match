@@ -150,14 +150,6 @@ func (p *Params) SetVal(i int, val string) {
 	p.inline[i].Val = val
 }
 
-func (p *Params) setKey(i int, key string) {
-	if p.heap != nil {
-		p.heap[i].Key = key
-		return
-	}
-	p.inline[i].Key = key
-}
-
 // Merge returns a Params value containing a followed by b.
 //
 // Parameter keys are not deduplicated; when the same key appears in both
