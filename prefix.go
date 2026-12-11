@@ -7,16 +7,18 @@ type prefixTrie[T any] struct {
 	absoluteRoot          *segmentNode[T]
 	rootPrefix            *routeEntry[T]
 	exactStatic           map[string]*routeEntry[T]
+	exactStaticLenMask    uint64
 	maxExactStaticPathLen int
 	hasDynamic            bool
 }
 
 func (n *prefixTrie[T]) matchExactStatic(path string) (*routeEntry[T], bool) {
-	if len(n.exactStatic) == 0 || len(path) > n.maxExactStaticPathLen {
+	l := len(path)
+	if l > n.maxExactStaticPathLen || (l < 64 && n.exactStaticLenMask&(uint64(1)<<l) == 0) {
 		return nil, false
 	}
-	entry, ok := n.exactStatic[path]
-	return entry, ok
+	entry := n.exactStatic[path]
+	return entry, entry != nil
 }
 
 func (n *prefixTrie[T]) matchPrefix(path string) (PrefixMatch[T], bool) {
@@ -75,18 +77,25 @@ func (n *prefixTrie[T]) matchStaticPrefixRoute(path string) (prefixMatch[T], boo
 		}, true
 	}
 
-	for i := len(path) - 1; i >= 0; i-- {
+	start := len(path) - 1
+	if start > n.maxExactStaticPathLen {
+		start = n.maxExactStaticPathLen
+	}
+	for i := start; i >= 0; i-- {
 		if path[i] != '/' {
 			continue
 		}
 		if i == 0 {
-			if entry := n.exactStatic["/"]; entry != nil {
+			if n.rootPrefix != nil {
 				return prefixMatch[T]{
-					entry:     entry,
+					entry:     n.rootPrefix,
 					restIndex: 1,
 					consumed:  1,
 				}, true
 			}
+			continue
+		}
+		if i < 64 && n.exactStaticLenMask&(uint64(1)<<i) == 0 {
 			continue
 		}
 		if entry := n.exactStatic[path[:i]]; entry != nil {

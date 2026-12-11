@@ -2,6 +2,7 @@ package match
 
 import (
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -263,4 +264,67 @@ func FuzzCompiledMatch(f *testing.F) {
 			checkCompiledMatch(t, &routers[i], matchers[i], path)
 		}
 	})
+}
+
+func TestLengthMaskBoundaries(t *testing.T) {
+	static63 := "/" + strings.Repeat("a", 62)
+	static64 := "/" + strings.Repeat("b", 63)
+	static80 := "/" + strings.Repeat("c", 79)
+	term63Prefix := "/" + strings.Repeat("d", 61) + "/"
+	term64Prefix := "/" + strings.Repeat("e", 62) + "/"
+	term80Prefix := "/" + strings.Repeat("f", 78) + "/"
+
+	var staticRouter Router[string]
+	for _, r := range []string{"", "/", static63, static64, static80} {
+		staticRouter.Insert(r, r)
+	}
+	clonedStatic := staticRouter.Clone()
+	compiledStatic := staticRouter.Compile()
+
+	for _, tc := range []struct {
+		path       string
+		wantMatch  string
+		wantOK     bool
+		wantPref   string
+		wantRest   string
+		wantPrefOK bool
+	}{
+		{"", "", true, "", "/", true},
+		{"/", "/", true, "/", "/", true},
+		{static63, static63, true, static63, "/", true},
+		{static64, static64, true, static64, "/", true},
+		{static80, static80, true, static80, "/", true},
+		{static63 + "/more", "", false, static63, "/more", true},
+		{static64 + "/more", "", false, static64, "/more", true},
+		{static80 + "/more", "", false, static80, "/more", true},
+		{"/miss", "", false, "/", "/miss", true},
+		{"/" + strings.Repeat("z", 63), "", false, "/", "/" + strings.Repeat("z", 63), true},
+		{"relative", "", false, "", "", false},
+	} {
+		for _, check := range []struct {
+			name        string
+			match       func(string) (string, Params, bool)
+			matchPrefix func(string) (PrefixMatch[string], bool)
+		}{
+			{"router", staticRouter.Match, staticRouter.MatchPrefix},
+			{"clone", clonedStatic.Match, clonedStatic.MatchPrefix},
+			{"compiled", compiledStatic.Match, compiledStatic.MatchPrefix},
+		} {
+			if got, _, ok := check.match(tc.path); got != tc.wantMatch || ok != tc.wantOK {
+				t.Fatalf("%s Match(%q) = %q %v; want %q %v", check.name, tc.path, got, ok, tc.wantMatch, tc.wantOK)
+			}
+			if gotP, ok := check.matchPrefix(tc.path); gotP.Value != tc.wantPref || gotP.Rest != tc.wantRest || ok != tc.wantPrefOK {
+				t.Fatalf("%s MatchPrefix(%q) = %#v %v; want (%q, %q, %v)", check.name, tc.path, gotP, ok, tc.wantPref, tc.wantRest, tc.wantPrefOK)
+			}
+		}
+	}
+
+	var termRouter Router[string]
+	for _, r := range []string{"/{id}", term63Prefix + "{id}", term64Prefix + "{id}", term80Prefix + "{id}"} {
+		termRouter.Insert(r, r)
+	}
+	compiledTerm := termRouter.Compile()
+	for _, path := range []string{"/x", term63Prefix + "v1", term64Prefix + "v2", term80Prefix + "v3", term64Prefix + "v2/extra", "/miss/extra", ""} {
+		checkCompiledMatch(t, &termRouter, compiledTerm, path)
+	}
 }

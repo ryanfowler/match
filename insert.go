@@ -107,8 +107,12 @@ func (n *node[T]) addExactStatic(entry *routeEntry[T]) {
 		n.exactStatic = make(map[string]*routeEntry[T])
 	}
 	n.exactStatic[entry.route] = entry
-	if len(entry.route) > n.maxExactStaticPathLen {
-		n.maxExactStaticPathLen = len(entry.route)
+	l := len(entry.route)
+	if l < 64 {
+		n.exactStaticLenMask |= uint64(1) << l
+	}
+	if l > n.maxExactStaticPathLen {
+		n.maxExactStaticPathLen = l
 	}
 }
 

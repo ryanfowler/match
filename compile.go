@@ -10,10 +10,11 @@ import (
 // for matching. The zero value matches no routes. A Matcher may be shared by
 // multiple goroutines; each Into call must use its own parameter storage.
 type Matcher[T any] struct {
-	static  map[string]*routeEntry[T]
-	maxPath int
-	plan    matchPlan[T]
-	prefix  prefixTrie[T]
+	static        map[string]*routeEntry[T]
+	staticLenMask uint64
+	maxPath       int
+	plan          matchPlan[T]
+	prefix        prefixTrie[T]
 }
 
 // Compile returns an immutable Matcher containing the routes currently
@@ -32,9 +33,10 @@ func (r *Router[T]) Compile() *Matcher[T] {
 		}
 	}
 	m := &Matcher[T]{
-		static:  maps.Clone(n.exactStatic),
-		maxPath: n.maxExactStaticPathLen,
-		plan:    compileMatchPlan(dynamic, true),
+		static:        maps.Clone(n.exactStatic),
+		staticLenMask: n.exactStaticLenMask,
+		maxPath:       n.maxExactStaticPathLen,
+		plan:          compileMatchPlan(dynamic, true),
 	}
 	// Prefix matching needs the entire tree, including static routes. Copy its
 	// nodes so future registrations cannot mutate the snapshot.
@@ -44,6 +46,7 @@ func (r *Router[T]) Compile() *Matcher[T] {
 	m.prefix.rootPrefix = n.rootPrefix
 	m.prefix.hasDynamic = n.hasDynamic
 	m.prefix.exactStatic = m.static
+	m.prefix.exactStaticLenMask = m.staticLenMask
 	m.prefix.maxExactStaticPathLen = m.maxPath
 	return m
 }
@@ -165,7 +168,8 @@ func (m *Matcher[T]) MatchPrefixAppend(path string, params *Params) (value T, re
 }
 
 func (m *Matcher[T]) staticEntry(path string) *routeEntry[T] {
-	if len(m.static) == 0 || len(path) > m.maxPath {
+	l := len(path)
+	if l > m.maxPath || (l < 64 && m.staticLenMask&(uint64(1)<<l) == 0) {
 		return nil
 	}
 	return m.static[path]
@@ -182,15 +186,17 @@ const (
 )
 
 type matchPlan[T any] struct {
-	kind          matchPlanKind
-	terminal      map[string]*routeEntry[T]
-	radix         *simpleRadixNode[T]
-	absolute      map[string]*matchPlan[T]
-	relative      map[string]*matchPlan[T]
-	wildcard      *matchPlan[T]
-	segments      *prefixTrie[T]
-	complexPrefix string
-	complex       *matchPlan[T]
+	kind              matchPlanKind
+	terminal          map[string]*routeEntry[T]
+	terminalLenMask   uint64
+	terminalMaxPrefix int
+	radix             *simpleRadixNode[T]
+	absolute          map[string]*matchPlan[T]
+	relative          map[string]*matchPlan[T]
+	wildcard          *matchPlan[T]
+	segments          *prefixTrie[T]
+	complexPrefix     string
+	complex           *matchPlan[T]
 }
 
 func compileMatchPlan[T any](routes []*routeEntry[T], partition bool) matchPlan[T] {
@@ -205,7 +211,7 @@ func compileMatchPlan[T any](routes []*routeEntry[T], partition bool) matchPlan[
 	if terminal {
 		plan := matchPlan[T]{kind: planTerminalParam, terminal: make(map[string]*routeEntry[T], len(routes))}
 		for _, entry := range routes {
-			plan.terminal[entry.route[:entry.firstCaptureOffset]] = entry
+			plan.addTerminal(entry)
 		}
 		return plan
 	}
@@ -272,7 +278,7 @@ func compileBranches[T any](groups map[string][]*routeEntry[T], root *matchPlan[
 				root.terminal = make(map[string]*routeEntry[T])
 			}
 			for _, entry := range entries {
-				root.terminal[entry.route[:entry.firstCaptureOffset]] = entry
+				root.addTerminal(entry)
 			}
 		case simple:
 			if root.radix == nil {
@@ -301,9 +307,21 @@ func terminalParamRoute[T any](entry *routeEntry[T]) bool {
 	return i == len(entry.patterns)-1 && pattern.param && pattern.prefix == "" && pattern.suffix == ""
 }
 
+func (p *matchPlan[T]) addTerminal(entry *routeEntry[T]) {
+	prefix := entry.route[:entry.firstCaptureOffset]
+	p.terminal[prefix] = entry
+	l := len(prefix)
+	if l < 64 {
+		p.terminalLenMask |= uint64(1) << l
+	}
+	if l > p.terminalMaxPrefix {
+		p.terminalMaxPrefix = l
+	}
+}
+
 func (p *matchPlan[T]) terminalEntry(path string) (*routeEntry[T], int) {
 	start := strings.LastIndexByte(path, '/') + 1
-	if start == len(path) {
+	if start == len(path) || start > p.terminalMaxPrefix || (start < 64 && p.terminalLenMask&(uint64(1)<<start) == 0) {
 		return nil, 0
 	}
 	return p.terminal[path[:start]], start
