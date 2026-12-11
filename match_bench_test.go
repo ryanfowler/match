@@ -2,6 +2,7 @@ package match
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -29,6 +30,11 @@ func BenchmarkMatch(b *testing.B) {
 			name:   "Param",
 			routes: []string{"/", "/users/{id}", "/users/{id}/posts", "/assets/{*path}"},
 			path:   "/users/978",
+		},
+		{
+			name:   "LongParam",
+			routes: []string{"/", "/users/{id}", "/users/{id}/posts", "/assets/{*path}"},
+			path:   "/users/" + strings.Repeat("a", 256),
 		},
 		{
 			name:   "CatchAll",
@@ -143,6 +149,11 @@ func BenchmarkMatchInto(b *testing.B) {
 			name:   "Param",
 			routes: []string{"/", "/users/{id}", "/users/{id}/posts", "/assets/{*path}"},
 			path:   "/users/978",
+		},
+		{
+			name:   "LongParam",
+			routes: []string{"/", "/users/{id}", "/users/{id}/posts", "/assets/{*path}"},
+			path:   "/users/" + strings.Repeat("a", 256),
 		},
 		{
 			name:   "Mixed",

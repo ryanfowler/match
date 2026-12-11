@@ -113,15 +113,6 @@ func (p *Params) truncateFast(n int) {
 	}
 }
 
-func (p *Params) appendVal(val string) {
-	if p.heap == nil && p.len < len(p.inline) {
-		p.inline[p.len].Val = val
-		p.len++
-		return
-	}
-	p.appendValSlow(val)
-}
-
 //go:noinline
 func (p *Params) appendValSlow(val string) {
 	if p.heap != nil {

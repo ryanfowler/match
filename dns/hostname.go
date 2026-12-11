@@ -19,18 +19,9 @@ func nextHostLabel(host string, start int) (string, int, bool) {
 	if start < 0 || start >= len(host) || host[start] == '.' {
 		return "", 0, false
 	}
-	end := start + 16
-	if end > len(host) {
-		end = len(host)
-	}
-	for i := start; i < end; i++ {
+	for i := start; i < len(host); i++ {
 		if host[i] == '.' {
 			return host[start:i], i + 1, true
-		}
-	}
-	if end < len(host) {
-		if i := strings.IndexByte(host[end:], '.'); i >= 0 {
-			return host[start : end+i], end + i + 1, true
 		}
 	}
 	return host[start:], -1, true
