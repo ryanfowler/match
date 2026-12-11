@@ -10,6 +10,7 @@ func (n *node[T]) clone() node[T] {
 	entries := make(map[*routeEntry[T]]*routeEntry[T], len(n.routes))
 	cloned.routes = cloneRouteEntries(n.routes, entries)
 	cloned.exactStatic = cloneExactStatic(n.exactStatic, cloned.routes)
+	cloned.exactStaticLenMask = n.exactStaticLenMask
 	cloned.maxExactStaticPathLen = n.maxExactStaticPathLen
 	cloned.fastRoot = n.fastRoot.clone(entries)
 	cloned.hasComplexParams = n.hasComplexParams
