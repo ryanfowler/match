@@ -52,3 +52,56 @@ func FuzzRadixMatch(f *testing.F) {
 		}
 	})
 }
+
+func TestSimpleRadixEdgeTable(t *testing.T) {
+	// Exercise linear scan (1..4), compact byte lookup table (5..255), and 256-edge fallback.
+	for _, count := range []int{1, 4, 5, 16, 255, 256} {
+		var root simpleRadixNode[int]
+		entries := make(map[*routeEntry[int]]*routeEntry[int], count)
+		for i := 0; i < count; i++ {
+			// Insert in non-ascending byte order so edge indices differ from byte offsets.
+			b := byte((i*131 + 17) % 256)
+			if count <= 16 {
+				// Leave below-min, interior gap, and above-max bytes while spanning byte 255.
+				b = byte(255 - i*2)
+			}
+			label := string([]byte{b, 'x'})
+			if i%3 == 0 {
+				label = string([]byte{b})
+			}
+			entry := &routeEntry[int]{value: i + 1}
+			entries[entry] = entry
+			root.addStaticEdge(label, &simpleRadixNode[int]{value: entry})
+		}
+
+		cloned := root.clone(entries)
+		for _, n := range []*simpleRadixNode[int]{&root, &cloned} {
+			for i := 0; i < count; i++ {
+				edge := n.static[i]
+				var p Params
+				got, ok := n.match(edge.label, 0, &p)
+				if !ok || got.value != i+1 {
+					t.Fatalf("count=%d: match(%q) = %v, %v; want %d, true", count, edge.label, got, ok, i+1)
+				}
+			}
+			if count < 256 {
+				var p Params
+				absent := byte((count*131 + 17) % 256)
+				if count <= 16 {
+					absent = 0
+				}
+				if _, ok := n.match(string([]byte{absent}), 0, &p); ok {
+					t.Fatalf("count=%d: unexpected match for absent byte %d", count, absent)
+				}
+			}
+			if count <= 16 {
+				for _, absent := range []byte{0, 1, 254, 252} {
+					var p Params
+					if _, ok := n.match(string([]byte{absent}), 0, &p); ok {
+						t.Fatalf("count=%d: unexpected match for absent byte %d", count, absent)
+					}
+				}
+			}
+		}
+	}
+}

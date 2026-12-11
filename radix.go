@@ -2,10 +2,12 @@ package match
 
 import "strings"
 
+const radixEdgeTableThreshold = 5
+
 type simpleRadixNode[T any] struct {
 	value    *routeEntry[T]
 	static   []simpleRadixEdge[T]
-	indices  string // First bytes of static edges, in slice order.
+	indices  string // First bytes of static edges when len == len(static); otherwise [0]=minByte and [1+b-minByte]=edgeIndex+1.
 	param    *simpleRadixNode[T]
 	catchAll *routeEntry[T]
 }
@@ -122,7 +124,37 @@ func (n *simpleRadixNode[T]) insertStaticEdge(path string) (*simpleRadixNode[T],
 
 func (n *simpleRadixNode[T]) addStaticEdge(label string, child *simpleRadixNode[T]) {
 	n.static = append(n.static, simpleRadixEdge[T]{label: label, child: child})
-	n.indices += label[:1]
+	k := len(n.static)
+	if k < radixEdgeTableThreshold {
+		n.indices += label[:1]
+		return
+	}
+	if k > 255 {
+		var buf [256]byte
+		for i := range n.static {
+			buf[i] = n.static[i].label[0]
+		}
+		n.indices = string(buf[:k])
+		return
+	}
+	minB := n.static[0].label[0]
+	maxB := minB
+	for i := 1; i < k; i++ {
+		c := n.static[i].label[0]
+		if c < minB {
+			minB = c
+		}
+		if c > maxB {
+			maxB = c
+		}
+	}
+	var buf [257]byte
+	buf[0] = minB
+	span := int(maxB) - int(minB) + 1
+	for i := range n.static {
+		buf[1+int(n.static[i].label[0]-minB)] = byte(i + 1)
+	}
+	n.indices = string(buf[:1+span])
 }
 
 func (n *simpleRadixNode[T]) match(path string, index int, params *Params) (*routeEntry[T], bool) {
@@ -132,29 +164,49 @@ func (n *simpleRadixNode[T]) match(path string, index int, params *Params) (*rou
 			if n.value != nil {
 				return n.value, true
 			}
-			params.Truncate(startLen)
+			if params.len != startLen {
+				params.truncateFast(startLen)
+			}
 			return nil, false
 		}
 
 		var child *simpleRadixNode[T]
 		next := index
-		edgeIndex := -1
-		// Scan first bytes without loading each edge's label and child. Wider
-		// nodes benefit from the optimized byte search in strings.IndexByte.
-		if len(n.indices) > 4 {
-			edgeIndex = strings.IndexByte(n.indices, path[index])
-		} else {
-			for i := 0; i < len(n.indices); i++ {
-				if n.indices[i] == path[index] {
-					edgeIndex = i
-					break
+		if numStatic := len(n.static); numStatic == 1 {
+			edge := &n.static[0]
+			if path[index] == edge.label[0] {
+				if len(edge.label) == 1 {
+					child, next = edge.child, index+1
+				} else if end := index + len(edge.label); end <= len(path) && path[index+1:end] == edge.label[1:] {
+					child, next = edge.child, end
 				}
 			}
-		}
-		if edgeIndex >= 0 {
-			edge := &n.static[edgeIndex]
-			if strings.HasPrefix(path[index:], edge.label) {
-				child, next = edge.child, index+len(edge.label)
+		} else if numStatic > 1 {
+			b := path[index]
+			edgeIndex := -1
+			if len(n.indices) > numStatic {
+				if off := int(b) - int(n.indices[0]); uint(off) < uint(len(n.indices)-1) {
+					if idx := n.indices[off+1]; idx != 0 {
+						edgeIndex = int(idx) - 1
+					}
+				}
+			} else if len(n.indices) <= 4 {
+				for i := 0; i < len(n.indices); i++ {
+					if n.indices[i] == b {
+						edgeIndex = i
+						break
+					}
+				}
+			} else {
+				edgeIndex = strings.IndexByte(n.indices, b)
+			}
+			if edgeIndex >= 0 {
+				edge := &n.static[edgeIndex]
+				if len(edge.label) == 1 {
+					child, next = edge.child, index+1
+				} else if end := index + len(edge.label); end <= len(path) && path[index+1:end] == edge.label[1:] {
+					child, next = edge.child, end
+				}
 			}
 		}
 		if child != nil {
@@ -172,7 +224,7 @@ func (n *simpleRadixNode[T]) match(path string, index int, params *Params) (*rou
 			end := nextParamEnd(path, index)
 			if end > index {
 				paramLen := params.len
-				params.Append("", path[index:end])
+				params.appendVal(path[index:end])
 				if n.catchAll == nil {
 					n, index = n.param, end
 					continue
@@ -180,23 +232,38 @@ func (n *simpleRadixNode[T]) match(path string, index int, params *Params) (*rou
 				if entry, ok := n.param.match(path, end, params); ok {
 					return entry, true
 				}
-				params.Truncate(paramLen)
+				if params.len != paramLen {
+					params.truncateFast(paramLen)
+				}
 			}
 		}
 
 		if n.catchAll != nil {
-			params.Append("", path[index:])
+			params.appendVal(path[index:])
 			return n.catchAll, true
 		}
 
-		params.Truncate(startLen)
+		if params.len != startLen {
+			params.truncateFast(startLen)
+		}
 		return nil, false
 	}
 }
 
 func nextParamEnd(path string, index int) int {
-	if slash := strings.IndexByte(path[index:], '/'); slash >= 0 {
-		return index + slash
+	end := index + 16
+	if end > len(path) {
+		end = len(path)
+	}
+	for i := index; i < end; i++ {
+		if path[i] == '/' {
+			return i
+		}
+	}
+	if end < len(path) {
+		if slash := strings.IndexByte(path[end:], '/'); slash >= 0 {
+			return end + slash
+		}
 	}
 	return len(path)
 }
@@ -218,9 +285,16 @@ func commonPrefixLen(a, b string) int {
 // to params. The radix tree appends one unnamed value per capture, so the
 // captures of entry are the last len(entry.captures) parameters.
 func applySimpleParamNames[T any](entry *routeEntry[T], params *Params) {
-	base := params.len - len(entry.captures)
-	for i, capture := range entry.captures {
-		params.setKey(base+i, capture.name)
+	captures := entry.captures
+	base := params.len - len(captures)
+	if params.heap == nil {
+		for i, capture := range captures {
+			params.inline[base+i].Key = capture.name
+		}
+		return
+	}
+	for i, capture := range captures {
+		params.heap[base+i].Key = capture.name
 	}
 }
 
