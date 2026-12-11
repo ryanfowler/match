@@ -103,10 +103,37 @@ func (p *Params) Truncate(n int) {
 	if n < 0 || n > p.len {
 		panic("match: parameter length out of range")
 	}
+	p.truncateFast(n)
+}
+
+func (p *Params) truncateFast(n int) {
 	p.len = n
 	if p.heap != nil {
 		p.heap = p.heap[:n]
 	}
+}
+
+func (p *Params) appendVal(val string) {
+	if p.heap == nil && p.len < len(p.inline) {
+		p.inline[p.len].Val = val
+		p.len++
+		return
+	}
+	p.appendValSlow(val)
+}
+
+//go:noinline
+func (p *Params) appendValSlow(val string) {
+	if p.heap != nil {
+		p.heap = append(p.heap, Param{Val: val})
+		p.len++
+		return
+	}
+	heap := make([]Param, p.len, p.len*2)
+	copy(heap, p.inline[:p.len])
+	heap = append(heap, Param{Val: val})
+	p.heap = heap
+	p.len++
 }
 
 // SetVal replaces the value of the parameter at index i.
@@ -121,14 +148,6 @@ func (p *Params) SetVal(i int, val string) {
 		return
 	}
 	p.inline[i].Val = val
-}
-
-func (p *Params) setKey(i int, key string) {
-	if p.heap != nil {
-		p.heap[i].Key = key
-		return
-	}
-	p.inline[i].Key = key
 }
 
 // Merge returns a Params value containing a followed by b.
