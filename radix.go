@@ -221,10 +221,18 @@ func (n *simpleRadixNode[T]) match(path string, index int, params *Params) (*rou
 		}
 
 		if n.param != nil {
-			end := nextParamEnd(path, index)
+			end := scanSlash(path, index)
+			if end < 0 {
+				end = nextParamEndSlow(path, index+16)
+			}
 			if end > index {
 				paramLen := params.len
-				params.appendVal(path[index:end])
+				if params.heap == nil && paramLen < inlineParamCapacity {
+					params.inline[paramLen].Val = path[index:end]
+					params.len = paramLen + 1
+				} else {
+					params.appendValSlow(path[index:end])
+				}
 				if n.catchAll == nil {
 					n, index = n.param, end
 					continue
@@ -239,7 +247,12 @@ func (n *simpleRadixNode[T]) match(path string, index int, params *Params) (*rou
 		}
 
 		if n.catchAll != nil {
-			params.appendVal(path[index:])
+			if params.heap == nil && params.len < inlineParamCapacity {
+				params.inline[params.len].Val = path[index:]
+				params.len++
+			} else {
+				params.appendValSlow(path[index:])
+			}
 			return n.catchAll, true
 		}
 
@@ -250,7 +263,10 @@ func (n *simpleRadixNode[T]) match(path string, index int, params *Params) (*rou
 	}
 }
 
-func nextParamEnd(path string, index int) int {
+// scanSlash returns the index of the next '/' in path[index:] within 16 bytes,
+// len(path) if the end of path is reached within 16 bytes, or -1 if 16 bytes
+// were scanned without finding '/'.
+func scanSlash(path string, index int) int {
 	end := index + 16
 	if end > len(path) {
 		end = len(path)
@@ -260,10 +276,16 @@ func nextParamEnd(path string, index int) int {
 			return i
 		}
 	}
-	if end < len(path) {
-		if slash := strings.IndexByte(path[end:], '/'); slash >= 0 {
-			return end + slash
-		}
+	if end == len(path) {
+		return len(path)
+	}
+	return -1
+}
+
+//go:noinline
+func nextParamEndSlow(path string, start int) int {
+	if slash := strings.IndexByte(path[start:], '/'); slash >= 0 {
+		return start + slash
 	}
 	return len(path)
 }
