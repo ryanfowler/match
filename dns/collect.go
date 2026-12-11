@@ -43,7 +43,7 @@ func (n *labelNode[T]) matchSuffixHost(host string, end, consumed int) (suffixRo
 
 			for i := range n.affixedParams {
 				pattern := n.affixedParams[i].pattern
-				if _, ok := matchAffixedParamPattern(pattern, label); !ok {
+				if !matchAffixedParamPattern(pattern, label) {
 					continue
 				}
 				if candidate, ok := n.affixedParams[i].child.matchSuffixHost(host, next, consumed+1); ok {
@@ -65,7 +65,7 @@ func (n *labelNode[T]) matchSuffixHost(host string, end, consumed int) (suffixRo
 				remaining := host[:end]
 				if validHostnameLabels(remaining) {
 					for i := range n.catchAll {
-						if _, ok := matchCatchAllPattern(n.catchAll[i].pattern, remaining); ok {
+						if matchCatchAllPattern(n.catchAll[i].pattern, remaining) {
 							candidate := suffixRouteMatch[T]{
 								entry:     n.catchAll[i].route,
 								prefixEnd: -1,
@@ -82,37 +82,55 @@ func (n *labelNode[T]) matchSuffixHost(host string, end, consumed int) (suffixRo
 	}
 }
 
-func (n *labelNode[T]) matchStaticSuffixHost(host string, end int) (suffixRouteMatch[T], bool) {
-	current := n
-	var best suffixRouteMatch[T]
-	consumed := 0
-	for end >= 0 {
-		label, next, ok := prevHostLabel(host, end)
-		if !ok {
-			break
-		}
-		current = current.staticChild(label)
-		if current == nil {
-			break
-		}
-		consumed++
-		end = next
-		if current.value != nil {
-			best = suffixRouteMatch[T]{
-				entry:     current.value,
-				prefixEnd: end,
-				consumed:  consumed,
-			}
+func (n *node[T]) matchStaticSuffix(host string) (suffixRouteMatch[T], bool) {
+	if n.maxExactStaticHostLen == 0 {
+		return suffixRouteMatch[T]{}, false
+	}
+	if l := len(host); l <= n.maxExactStaticHostLen && (l >= 64 || n.exactStaticLenMask&(uint64(1)<<l) != 0) {
+		if entry, ok := n.matchExactStatic(host); ok {
+			return suffixRouteMatch[T]{
+				entry:     entry,
+				prefixEnd: -1,
+			}, true
 		}
 	}
-	return best, best.entry != nil
+	start := len(host) - n.maxExactStaticHostLen - 1
+	if start < 0 {
+		start = 0
+	}
+	for i := start; i < len(host)-1; i++ {
+		if host[i] != '.' {
+			continue
+		}
+		l := len(host) - (i + 1)
+		if l < 64 && n.exactStaticLenMask&(uint64(1)<<l) == 0 {
+			continue
+		}
+		if entry, ok := n.matchExactStatic(host[i+1:]); ok {
+			return suffixRouteMatch[T]{
+				entry:     entry,
+				prefixEnd: i,
+			}, true
+		}
+	}
+	return suffixRouteMatch[T]{}, false
 }
 
 func betterSuffixMatch[T any](best, candidate suffixRouteMatch[T]) suffixRouteMatch[T] {
 	if best.entry == nil || candidate.consumed > best.consumed {
 		return candidate
 	}
-	if candidate.consumed == best.consumed && moreSpecificRoute(candidate.entry, best.entry) {
+	if candidate.consumed == best.consumed {
+		return betterEqualSuffixMatch(best, candidate)
+	}
+	return best
+}
+
+// Keep the uncommon specificity tie-break out of betterSuffixMatch's hot path.
+//
+//go:noinline
+func betterEqualSuffixMatch[T any](best, candidate suffixRouteMatch[T]) suffixRouteMatch[T] {
+	if moreSpecificRoute(candidate.entry, best.entry) {
 		return candidate
 	}
 	return best

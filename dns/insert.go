@@ -45,8 +45,12 @@ func (n *node[T]) addExactStatic(key string, entry *routeEntry[T]) {
 		n.exactStatic = make(map[string]*routeEntry[T])
 	}
 	n.exactStatic[key] = entry
-	if len(key) > n.maxExactStaticHostLen {
-		n.maxExactStaticHostLen = len(key)
+	l := len(key)
+	if l < 64 {
+		n.exactStaticLenMask |= uint64(1) << l
+	}
+	if l > n.maxExactStaticHostLen {
+		n.maxExactStaticHostLen = l
 	}
 }
 

@@ -627,3 +627,50 @@ func hostnameWithLabelLengths(lengths ...int) string {
 	}
 	return b.String()
 }
+
+func TestStaticSuffixBoundaries(t *testing.T) {
+	host63 := strings.Repeat("a", 59) + ".com"                                 // len 63
+	host64 := strings.Repeat("b", 60) + ".com"                                 // len 64
+	host80 := strings.Repeat("c", 40) + "." + strings.Repeat("d", 35) + ".com" // len 80
+
+	var router Router[string]
+	for _, p := range []string{"com", "example.com", "v1.example.com", host63, host64, host80} {
+		router.Insert(p, p)
+	}
+	cloned := router.Clone()
+
+	overlongPrefix := strings.Repeat("x", 64) + ".v1.example.com"
+	for _, tc := range []struct {
+		host       string
+		wantVal    string
+		wantPrefix string
+		wantOK     bool
+	}{
+		{"v1.example.com", "v1.example.com", "", true},
+		{"V1.EXAMPLE.COM.", "v1.example.com", "", true},
+		{"api.v1.example.com", "v1.example.com", "api", true},
+		{"API.V1.EXAMPLE.COM", "v1.example.com", "API", true},
+		{"sub." + host63, host63, "sub", true},
+		{"sub." + host64, host64, "sub", true},
+		{"SUB." + strings.ToUpper(host64), host64, "SUB", true},
+		{"sub." + host80, host80, "sub", true},
+		{host80, host80, "", true},
+		{".example.com", "", "", false},
+		{"a..example.com", "", "", false},
+		{overlongPrefix, "", "", false},
+		{"missing.org", "", "", false},
+		{"", "", "", false},
+	} {
+		for _, r := range []*Router[string]{&router, &cloned} {
+			got, ok := r.MatchSuffix(tc.host)
+			if ok != tc.wantOK || got.Value != tc.wantVal || got.Prefix != tc.wantPrefix {
+				t.Fatalf("MatchSuffix(%q) = (%q, %q, %v); want (%q, %q, %v)", tc.host, got.Value, got.Prefix, ok, tc.wantVal, tc.wantPrefix, tc.wantOK)
+			}
+			var params Params
+			got, ok = r.MatchSuffixInto(tc.host, &params)
+			if ok != tc.wantOK || got.Value != tc.wantVal || got.Prefix != tc.wantPrefix {
+				t.Fatalf("MatchSuffixInto(%q) = (%q, %q, %v); want (%q, %q, %v)", tc.host, got.Value, got.Prefix, ok, tc.wantVal, tc.wantPrefix, tc.wantOK)
+			}
+		}
+	}
+}
