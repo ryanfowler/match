@@ -75,6 +75,7 @@ type captureMeta struct {
 type node[T any] struct {
 	routes                []*routeEntry[T]
 	exactStatic           map[string]*routeEntry[T]
+	exactStaticLenMask    uint64
 	maxExactStaticHostLen int
 	hasDynamic            bool
 	normalized            map[string]string

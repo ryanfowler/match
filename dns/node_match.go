@@ -59,7 +59,7 @@ func (n *node[T]) matchSuffix(hostname string) (SuffixMatch[T], bool) {
 	if n.hasDynamic {
 		match, ok = n.root.matchSuffixHost(host, len(host), 0)
 	} else {
-		match, ok = n.root.matchStaticSuffixHost(host, len(host))
+		match, ok = n.matchStaticSuffix(host)
 	}
 	if !ok {
 		return SuffixMatch[T]{}, false
@@ -83,7 +83,7 @@ func (n *node[T]) matchSuffixInto(hostname string, params *Params) (SuffixMatch[
 	if n.hasDynamic {
 		match, ok = n.root.matchSuffixHost(host, len(host), 0)
 	} else {
-		match, ok = n.root.matchStaticSuffixHost(host, len(host))
+		match, ok = n.matchStaticSuffix(host)
 	}
 	if !ok {
 		return SuffixMatch[T]{Params: *params}, false

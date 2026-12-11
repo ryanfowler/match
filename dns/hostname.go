@@ -19,8 +19,19 @@ func nextHostLabel(host string, start int) (string, int, bool) {
 	if start < 0 || start >= len(host) || host[start] == '.' {
 		return "", 0, false
 	}
-	if i := strings.IndexByte(host[start:], '.'); i >= 0 {
-		return host[start : start+i], start + i + 1, true
+	end := start + 16
+	if end > len(host) {
+		end = len(host)
+	}
+	for i := start; i < end; i++ {
+		if host[i] == '.' {
+			return host[start:i], i + 1, true
+		}
+	}
+	if end < len(host) {
+		if i := strings.IndexByte(host[end:], '.'); i >= 0 {
+			return host[start : end+i], end + i + 1, true
+		}
 	}
 	return host[start:], -1, true
 }
@@ -125,12 +136,12 @@ func asciiLower(s string) bool {
 	return true
 }
 
-func asciiEqualFold(a, b string) bool {
-	if len(a) != len(b) {
+func asciiEqualFoldLower(s, lower string) bool {
+	if len(s) != len(lower) {
 		return false
 	}
-	for i := 0; i < len(a); i++ {
-		if lowerASCIIByte(a[i]) != lowerASCIIByte(b[i]) {
+	for i := 0; i < len(s); i++ {
+		if lowerASCIIByte(s[i]) != lower[i] {
 			return false
 		}
 	}
@@ -138,11 +149,11 @@ func asciiEqualFold(a, b string) bool {
 }
 
 func asciiHasPrefixFold(s, prefix string) bool {
-	return len(s) >= len(prefix) && asciiEqualFold(s[:len(prefix)], prefix)
+	return len(s) >= len(prefix) && asciiEqualFoldLower(s[:len(prefix)], prefix)
 }
 
 func asciiHasSuffixFold(s, suffix string) bool {
-	return len(s) >= len(suffix) && asciiEqualFold(s[len(s)-len(suffix):], suffix)
+	return len(s) >= len(suffix) && asciiEqualFoldLower(s[len(s)-len(suffix):], suffix)
 }
 
 func lowerASCIIByte(c byte) byte {

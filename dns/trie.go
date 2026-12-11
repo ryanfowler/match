@@ -54,77 +54,97 @@ func (n *node[T]) insertTree(entry *routeEntry[T]) {
 }
 
 func (n *labelNode[T]) matchHost(host string, end int) (*routeEntry[T], bool) {
-	if end < 0 {
-		if n.value != nil {
-			return n.value, true
-		}
-		return nil, false
-	}
-
-	label, next, ok := prevHostLabel(host, end)
-	if !ok {
-		return nil, false
-	}
-
-	if child := n.staticChild(label); child != nil {
-		if entry, ok := child.matchHost(host, next); ok {
-			return entry, true
-		}
-	}
-
-	if len(n.affixedParams) == 0 {
-		if n.plainParam != nil {
-			if entry, ok := n.plainParam.child.matchHost(host, next); ok {
-				return entry, true
+	for {
+		if end < 0 {
+			if n.value != nil {
+				return n.value, true
 			}
+			return nil, false
 		}
-	} else {
-		for i := range n.affixedParams {
-			pattern := n.affixedParams[i].pattern
-			if _, ok := matchAffixedParamPattern(pattern, label); !ok {
+
+		label, next, ok := prevHostLabel(host, end)
+		if !ok {
+			return nil, false
+		}
+
+		if child := n.staticChild(label); child != nil {
+			if n.plainParam == nil && len(n.affixedParams) == 0 && len(n.catchAll) == 0 {
+				n, end = child, next
 				continue
 			}
-			if entry, ok := n.affixedParams[i].child.matchHost(host, next); ok {
-				bestEntry := entry
-				for j := i + 1; j < len(n.affixedParams); j++ {
-					pattern := n.affixedParams[j].pattern
-					if _, ok := matchAffixedParamPattern(pattern, label); !ok {
-						continue
-					}
-					entry, ok := n.affixedParams[j].child.matchHost(host, next)
-					if ok && moreSpecificRoute(entry, bestEntry) {
-						bestEntry = entry
-					}
-				}
-				if n.plainParam != nil {
-					entry, ok := n.plainParam.child.matchHost(host, next)
-					if ok && moreSpecificRoute(entry, bestEntry) {
-						bestEntry = entry
-					}
-				}
-				return bestEntry, true
-			}
-		}
-
-		if n.plainParam != nil {
-			if entry, ok := n.plainParam.child.matchHost(host, next); ok {
+			if entry, ok := child.matchHost(host, next); ok {
 				return entry, true
 			}
 		}
-	}
 
-	if len(n.catchAll) != 0 {
-		remaining := host[:end]
-		if validHostnameLabels(remaining) {
-			for i := range n.catchAll {
-				if _, ok := matchCatchAllPattern(n.catchAll[i].pattern, remaining); ok {
-					return n.catchAll[i].route, true
+		if len(n.affixedParams) == 0 {
+			if n.plainParam != nil {
+				if len(n.catchAll) == 0 {
+					n, end = n.plainParam.child, next
+					continue
+				}
+				if entry, ok := n.plainParam.child.matchHost(host, next); ok {
+					return entry, true
+				}
+			}
+		} else if len(n.affixedParams) == 1 && n.plainParam == nil && len(n.catchAll) == 0 {
+			if matchAffixedParamPattern(n.affixedParams[0].pattern, label) {
+				n, end = n.affixedParams[0].child, next
+				continue
+			}
+			return nil, false
+		} else {
+			for i := range n.affixedParams {
+				pattern := n.affixedParams[i].pattern
+				if !matchAffixedParamPattern(pattern, label) {
+					continue
+				}
+				if entry, ok := n.affixedParams[i].child.matchHost(host, next); ok {
+					bestEntry := entry
+					for j := i + 1; j < len(n.affixedParams); j++ {
+						pattern := n.affixedParams[j].pattern
+						if !matchAffixedParamPattern(pattern, label) {
+							continue
+						}
+						entry, ok := n.affixedParams[j].child.matchHost(host, next)
+						if ok && moreSpecificRoute(entry, bestEntry) {
+							bestEntry = entry
+						}
+					}
+					if n.plainParam != nil {
+						entry, ok := n.plainParam.child.matchHost(host, next)
+						if ok && moreSpecificRoute(entry, bestEntry) {
+							bestEntry = entry
+						}
+					}
+					return bestEntry, true
+				}
+			}
+
+			if n.plainParam != nil {
+				if len(n.catchAll) == 0 {
+					n, end = n.plainParam.child, next
+					continue
+				}
+				if entry, ok := n.plainParam.child.matchHost(host, next); ok {
+					return entry, true
 				}
 			}
 		}
-	}
 
-	return nil, false
+		if len(n.catchAll) != 0 {
+			remaining := host[:end]
+			if validHostnameLabels(remaining) {
+				for i := range n.catchAll {
+					if matchCatchAllPattern(n.catchAll[i].pattern, remaining) {
+						return n.catchAll[i].route, true
+					}
+				}
+			}
+		}
+
+		return nil, false
+	}
 }
 
 func (n *labelNode[T]) staticChild(label string) *labelNode[T] {
@@ -147,7 +167,7 @@ func (n *labelNode[T]) staticChild(label string) *labelNode[T] {
 		}
 	}
 	for i := range n.static {
-		if asciiEqualFold(n.static[i].label, label) {
+		if asciiEqualFoldLower(label, n.static[i].label) {
 			return n.static[i].child
 		}
 	}
@@ -197,32 +217,22 @@ func paramEdgeLess[T any](a, b paramEdge[T]) bool {
 	return len(a.pattern.prefix) > len(b.pattern.prefix)
 }
 
-func matchAffixedParamPattern(pattern labelPattern, label string) (string, bool) {
-	if !asciiHasPrefixFold(label, pattern.prefix) || !asciiHasSuffixFold(label, pattern.suffix) {
-		return "", false
+func matchAffixedParamPattern(pattern labelPattern, label string) bool {
+	if len(label) <= len(pattern.prefix)+len(pattern.suffix) {
+		return false
 	}
-
-	valueStart := len(pattern.prefix)
-	valueEnd := len(label) - len(pattern.suffix)
-	if valueEnd <= valueStart {
-		return "", false
-	}
-	return label[valueStart:valueEnd], true
+	return asciiHasPrefixFold(label, pattern.prefix) && asciiHasSuffixFold(label, pattern.suffix)
 }
 
-func matchCatchAllPattern(pattern labelPattern, remaining string) (string, bool) {
+func matchCatchAllPattern(pattern labelPattern, remaining string) bool {
 	if remaining == "" {
-		return "", false
+		return false
 	}
 	if pattern.prefix == "" {
-		return remaining, true
+		return true
 	}
-	if !asciiHasPrefixFold(remaining, pattern.prefix) {
-		return "", false
+	if len(remaining) <= len(pattern.prefix) || !asciiHasPrefixFold(remaining, pattern.prefix) {
+		return false
 	}
-	value := remaining[len(pattern.prefix):]
-	if value == "" || value[0] == '.' {
-		return "", false
-	}
-	return value, true
+	return remaining[len(pattern.prefix)] != '.'
 }
